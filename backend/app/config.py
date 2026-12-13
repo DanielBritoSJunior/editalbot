@@ -1,6 +1,5 @@
 """Configurações centrais do projeto, lidas do arquivo .env."""
 import os
-import sys
 
 from dotenv import load_dotenv
 
@@ -19,9 +18,20 @@ CHUNK_OVERLAP = 150
 TOP_K = 4
 
 
+# Pasta onde os PDFs enviados pela API ficam salvos
+DATA_DIR = os.getenv("DATA_DIR", "./data")
+
+# Tamanho máximo de upload (MB)
+MAX_UPLOAD_MB = 20
+
+# Origens que podem chamar a API (o front em Next.js roda na 3000)
+CORS_ORIGINS = os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",")
+
+
 def checar_chave() -> None:
+    # Lança exceção em vez de encerrar o programa: na API, sys.exit derrubaria o servidor
     if not GOOGLE_API_KEY or GOOGLE_API_KEY == "cole_sua_chave_aqui":
-        sys.exit(
-            "❌ GOOGLE_API_KEY não encontrada.\n"
-            "   Copie .env.example para .env e cole sua chave do Google AI Studio."
+        raise RuntimeError(
+            "GOOGLE_API_KEY não encontrada. "
+            "Copie .env.example para .env e cole sua chave do Google AI Studio."
         )

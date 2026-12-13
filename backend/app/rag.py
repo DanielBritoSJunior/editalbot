@@ -2,8 +2,11 @@
 
 Uso (chat no terminal):
     python -m app.rag data/edital.pdf
+
+Também é usado pela API (rotas POST /chat e POST /chat/stream).
 """
 import sys
+from collections.abc import Iterator
 
 from langchain_core.documents import Document
 from langchain_core.output_parsers import StrOutputParser
@@ -28,6 +31,8 @@ PROMPT = ChatPromptTemplate.from_messages([
     ("human", "Trechos do edital:\n{contexto}\n\nPergunta: {pergunta}"),
 ])
 
+SEM_TRECHOS = "Não encontrei nada no edital. Ele foi indexado?"
+
 
 def formatar_contexto(docs: list[Document]) -> str:
     # PyPDFLoader conta páginas a partir de 0; somamos 1 para bater com o PDF
@@ -50,19 +55,32 @@ class EditalRAG:
         # LCEL: prompt -> modelo -> texto
         self.chain = PROMPT | llm | StrOutputParser()
 
+    def buscar(self, pergunta: str) -> list[Document]:
+        # RETRIEVAL: busca os trechos mais parecidos com a pergunta
+        return self.retriever.invoke(pergunta)
+
     def responder(self, pergunta: str) -> dict:
-        # 1. RETRIEVAL: busca os trechos mais parecidos com a pergunta
-        docs = self.retriever.invoke(pergunta)
+        docs = self.buscar(pergunta)
         if not docs:
-            return {
-                "resposta": "Não encontrei nada no edital. Você rodou a ingestão?",
-                "fontes": [],
-            }
-        # 2. GENERATION: o modelo responde usando só esses trechos
+            return {"resposta": SEM_TRECHOS, "fontes": []}
+        # GENERATION: o modelo responde usando só esses trechos
         resposta = self.chain.invoke(
             {"contexto": formatar_contexto(docs), "pergunta": pergunta}
         )
         return {"resposta": resposta, "fontes": paginas_fonte(docs)}
+
+    def responder_stream(self, pergunta: str) -> tuple[list[int], Iterator[str]]:
+        """Igual ao responder, mas devolve a resposta em pedaços (streaming).
+
+        Retorna as fontes logo de cara e um iterador com os pedaços de texto.
+        """
+        docs = self.buscar(pergunta)
+        if not docs:
+            return [], iter([SEM_TRECHOS])
+        tokens = self.chain.stream(
+            {"contexto": formatar_contexto(docs), "pergunta": pergunta}
+        )
+        return paginas_fonte(docs), tokens
 
 
 def chat_terminal(caminho_pdf: str) -> None:
@@ -77,12 +95,18 @@ def chat_terminal(caminho_pdf: str) -> None:
             break
         if not pergunta:
             continue
-        r = rag.responder(pergunta)
-        print(f"\n🤖 {r['resposta']}")
-        print(f"   📑 Páginas consultadas: {r['fontes']}\n")
+        # No terminal também usamos streaming: o texto aparece aos poucos
+        fontes, tokens = rag.responder_stream(pergunta)
+        print("\n🤖 ", end="", flush=True)
+        for pedaco in tokens:
+            print(pedaco, end="", flush=True)
+        print(f"\n   📑 Páginas consultadas: {fontes}\n")
 
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit("Uso: python -m app.rag caminho/do/edital.pdf")
-    chat_terminal(sys.argv[1])
+    try:
+        chat_terminal(sys.argv[1])
+    except RuntimeError as erro:
+        sys.exit(f"❌ {erro}")

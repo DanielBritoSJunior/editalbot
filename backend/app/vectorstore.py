@@ -2,6 +2,7 @@
 import re
 from pathlib import Path
 
+import chromadb
 from langchain_chroma import Chroma
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
 
@@ -29,3 +30,17 @@ def get_vectorstore(colecao: str) -> Chroma:
         embedding_function=get_embeddings(),
         persist_directory=config.CHROMA_DIR,
     )
+
+
+def listar_colecoes() -> list[str]:
+    """Lista os editais (coleções) já indexados no Chroma."""
+    if not Path(config.CHROMA_DIR).exists():
+        return []
+    client = chromadb.PersistentClient(path=config.CHROMA_DIR)
+    colecoes = client.list_collections()
+    # Dependendo da versão do chromadb, vem objeto Collection ou só o nome
+    return sorted(getattr(c, "name", c) for c in colecoes)
+
+
+def colecao_existe(colecao: str) -> bool:
+    return colecao in listar_colecoes()
