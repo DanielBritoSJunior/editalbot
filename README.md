@@ -4,7 +4,7 @@ Assistente de IA que responde perguntas sobre editais de concurso público, **ci
 
 Construído com **RAG** (Retrieval-Augmented Generation) e um **agente com ferramentas** (LangChain + LangGraph), usando Chroma e Gemini, exposto por uma **API em FastAPI com streaming** e uma **interface de chat em Next.js**.
 
-> 🔗 **Demo online:** _(coloque aqui o link do site)_
+> 🔗 **Demo online:** https://editalbot.onrender.com
 
 ## Como funciona
 
