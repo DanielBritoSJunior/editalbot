@@ -33,6 +33,10 @@ def ingerir(caminho_pdf: str, log=print) -> dict:
     except Exception as erro:
         raise ErroIngestao(f"Não consegui ler o PDF: {erro}") from erro
     log(f"   {len(paginas)} páginas carregadas")
+    if config.MAX_PAGINAS and len(paginas) > config.MAX_PAGINAS:
+        raise ErroIngestao(
+            f"O PDF tem {len(paginas)} páginas, e o limite deste servidor é {config.MAX_PAGINAS}."
+        )
 
     # 2. SPLITTER: quebra em pedaços menores, com sobreposição
     splitter = RecursiveCharacterTextSplitter(

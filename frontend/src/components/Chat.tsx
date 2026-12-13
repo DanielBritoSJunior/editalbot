@@ -115,11 +115,16 @@ export function Chat({ editalId }: { editalId: string }) {
       atualizarBot((m) => (m.status === "erro" ? {} : { status: "pronto" }));
     } catch (e) {
       const cancelado = e instanceof DOMException && e.name === "AbortError";
+      // TypeError = a requisição nem chegou ao servidor (rede / API desligada).
+      // Outros erros vêm da própria API (ex.: limite do demo) e já têm mensagem clara.
+      const semConexao = e instanceof TypeError;
       atualizarBot((m) => ({
         status: cancelado ? "pronto" : "erro",
         texto: cancelado
           ? m.texto + (m.texto ? "\n\n" : "") + "_Resposta interrompida._"
-          : `**Não consegui falar com a API.** ${e instanceof Error ? e.message : ""}\n\nConfira se o back-end está rodando (\`uvicorn app.main:app --reload\`).`,
+          : semConexao
+            ? "**Não consegui falar com a API.** Confira se o back-end está rodando (`uvicorn app.main:app --reload`)."
+            : `⚠️ ${e instanceof Error ? e.message : "Algo deu errado."}`,
       }));
     } finally {
       setOcupado(false);

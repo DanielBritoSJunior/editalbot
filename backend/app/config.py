@@ -24,6 +24,11 @@ DATA_DIR = os.getenv("DATA_DIR", "./data")
 # Tamanho máximo de upload (MB)
 MAX_UPLOAD_MB = 20
 
+# Limites do demo público (0 = sem limite). Protegem a cota da sua chave do Gemini.
+LIMITE_PERGUNTAS_POR_HORA = int(os.getenv("LIMITE_PERGUNTAS_POR_HORA", "0"))
+LIMITE_UPLOADS_POR_DIA = int(os.getenv("LIMITE_UPLOADS_POR_DIA", "0"))
+MAX_PAGINAS = int(os.getenv("MAX_PAGINAS", "0"))
+
 # Origens que podem chamar a API (o front em Next.js roda na 3000)
 CORS_ORIGINS = os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",")
 

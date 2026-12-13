@@ -1,0 +1,73 @@
+{
+  "descricao": "Casos de teste do edital Prefeitura de Campinas (Tradutor e Intérprete de Libras, Vunesp). Respostas conferidas no próprio edital.",
+  "edital_id": "edital",
+  "casos": [
+    {
+      "id": "taxa",
+      "pergunta": "Qual o valor da taxa de inscrição?",
+      "deve_conter": [["67,90", "67.90"]],
+      "paginas": [2],
+      "ferramentas": ["buscar_no_edital"]
+    },
+    {
+      "id": "data_prova_objetiva",
+      "pergunta": "Quando é a prova objetiva?",
+      "deve_conter": [["23/08/2026", "23 de agosto"]],
+      "paginas": [7, 13],
+      "ferramentas": ["buscar_no_edital"]
+    },
+    {
+      "id": "data_prova_pratica",
+      "pergunta": "Quais são as datas da prova prática?",
+      "deve_conter": [["12"], ["13/12/2026", "13 de dezembro"]],
+      "paginas": [7, 13],
+      "ferramentas": ["buscar_no_edital"]
+    },
+    {
+      "id": "cargo",
+      "pergunta": "Qual cargo esse concurso oferece?",
+      "deve_conter": [["libras"]],
+      "paginas": [1],
+      "ferramentas": ["buscar_no_edital"]
+    },
+    {
+      "id": "banca",
+      "pergunta": "Qual é a banca organizadora do concurso?",
+      "deve_conter": [["vunesp"]],
+      "paginas": [1],
+      "ferramentas": ["buscar_no_edital"]
+    },
+    {
+      "id": "regime",
+      "pergunta": "Qual é o regime jurídico do cargo?",
+      "deve_conter": [["estatutario"]],
+      "paginas": [1],
+      "ferramentas": ["buscar_no_edital"]
+    },
+    {
+      "id": "questoes_especificos",
+      "pergunta": "Quantas questões de Conhecimentos Específicos tem a prova?",
+      "deve_conter": [["25"]],
+      "paginas": [7],
+      "ferramentas": ["buscar_no_edital"]
+    },
+    {
+      "id": "numero_paginas",
+      "pergunta": "Quantas páginas tem o edital?",
+      "deve_conter": [["14"]],
+      "ferramentas": ["info_do_edital"],
+      "max_ferramentas": 1
+    },
+    {
+      "id": "dias_hipotetico",
+      "pergunta": "Se eu começasse a estudar em 10/01/2026, quantos dias teria até a prova objetiva?",
+      "deve_conter": [["225"]],
+      "ferramentas": ["buscar_no_edital", "dias_entre_datas"]
+    },
+    {
+      "id": "fora_do_edital",
+      "pergunta": "Qual é a cor favorita do presidente da banca organizadora?",
+      "deve_recusar": true
+    }
+  ]
+}

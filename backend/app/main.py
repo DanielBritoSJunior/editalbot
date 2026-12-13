@@ -6,10 +6,12 @@ Rodar:
 Documentação interativa (Swagger): http://localhost:8000/docs
 """
 import json
+import shutil
+import tempfile
 import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
@@ -18,6 +20,7 @@ from pydantic import BaseModel, Field
 from app import config
 from app.agent import criar_agente, rodar_agente
 from app.ingest import ErroIngestao, ingerir
+from app.limites import LimitadorPorIP
 from app.rag import EditalRAG
 from app.vectorstore import colecao_existe, listar_colecoes, nome_colecao
 
@@ -34,6 +37,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Limites por visitante (configurados no .env; 0 = sem limite)
+limite_perguntas = LimitadorPorIP(config.LIMITE_PERGUNTAS_POR_HORA, 3600, "perguntas por hora")
+limite_uploads = LimitadorPorIP(config.LIMITE_UPLOADS_POR_DIA, 86400, "envios de edital por dia")
 
 # Cache: cria o RAG de cada edital uma vez só, em vez de a cada pergunta
 _rags: dict[str, EditalRAG] = {}
@@ -98,7 +105,15 @@ class UploadOut(BaseModel):
 @app.get("/health")
 def health():
     """Verifica se a API está no ar."""
-    return {"status": "ok", "modelo": config.CHAT_MODEL}
+    return {
+        "status": "ok",
+        "modelo": config.CHAT_MODEL,
+        "limites": {
+            "perguntas_por_hora": config.LIMITE_PERGUNTAS_POR_HORA or None,
+            "uploads_por_dia": config.LIMITE_UPLOADS_POR_DIA or None,
+            "max_paginas": config.MAX_PAGINAS or None,
+        },
+    }
 
 
 @app.get("/editais")
@@ -125,8 +140,9 @@ def baixar_pdf(edital_id: str):
 
 
 @app.post("/upload", response_model=UploadOut)
-async def upload(arquivo: UploadFile = File(...)):
+async def upload(request: Request, arquivo: UploadFile = File(...)):
     """Recebe o PDF de um edital, salva e indexa no Chroma."""
+    limite_uploads.verificar(request)
     if not (arquivo.filename or "").lower().endswith(".pdf"):
         raise HTTPException(400, "Envie um arquivo .pdf")
 
@@ -140,15 +156,20 @@ async def upload(arquivo: UploadFile = File(...)):
     edital_id = nome_colecao(arquivo.filename)
     destino = Path(config.DATA_DIR) / f"{edital_id}.pdf"
     destino.parent.mkdir(parents=True, exist_ok=True)
-    destino.write_bytes(conteudo)
 
-    try:
-        # A ingestão é lenta e bloqueante: roda numa thread pra não travar a API
-        info = await run_in_threadpool(ingerir, str(destino))
-    except ErroIngestao as erro:
-        raise HTTPException(422, str(erro)) from erro
-    except RuntimeError as erro:
-        raise HTTPException(500, str(erro)) from erro
+    # Indexa a partir de uma pasta temporária e só move para data/ se der certo:
+    # assim um envio que falha não apaga nem estraga um edital que já existia
+    with tempfile.TemporaryDirectory() as pasta_tmp:
+        temporario = Path(pasta_tmp) / f"{edital_id}.pdf"
+        temporario.write_bytes(conteudo)
+        try:
+            # A ingestão é lenta e bloqueante: roda numa thread pra não travar a API
+            info = await run_in_threadpool(ingerir, str(temporario))
+        except ErroIngestao as erro:
+            raise HTTPException(422, str(erro)) from erro
+        except RuntimeError as erro:
+            raise HTTPException(500, str(erro)) from erro
+        shutil.move(temporario, destino)
 
     # se reindexou, descarta o RAG e o agente antigos do cache
     _rags.pop(edital_id, None)
@@ -157,13 +178,14 @@ async def upload(arquivo: UploadFile = File(...)):
 
 
 @app.post("/chat", response_model=RespostaOut)
-def chat(dados: PerguntaIn):
+def chat(dados: PerguntaIn, request: Request):
     """Responde a pergunta de uma vez (sem streaming)."""
+    limite_perguntas.verificar(request)
     return get_rag(dados.edital_id).responder(dados.pergunta)
 
 
 @app.post("/chat/stream")
-def chat_stream(dados: PerguntaIn):
+def chat_stream(dados: PerguntaIn, request: Request):
     """Responde em streaming (Server-Sent Events).
 
     Eventos enviados, nesta ordem:
@@ -172,6 +194,7 @@ def chat_stream(dados: PerguntaIn):
       {"tipo": "fim"}
     Em caso de erro: {"tipo": "erro", "mensagem": "..."}
     """
+    limite_perguntas.verificar(request)
     rag = get_rag(dados.edital_id)
 
     def eventos():
@@ -188,7 +211,7 @@ def chat_stream(dados: PerguntaIn):
 
 
 @app.post("/agente")
-def agente(dados: AgenteIn):
+def agente(dados: AgenteIn, request: Request):
     """Conversa com o AGENTE (Fase 3), em streaming (Server-Sent Events).
 
     O agente decide sozinho quais ferramentas usar (buscar no edital,
@@ -202,6 +225,7 @@ def agente(dados: AgenteIn):
       {"tipo": "fim", "conversa_id": "..."}             guarde para a próxima pergunta
     Em caso de erro: {"tipo": "erro", "mensagem": "..."}
     """
+    limite_perguntas.verificar(request)
     agente_edital = get_agente(dados.edital_id)
     # O id da memória inclui o edital, para conversas de editais diferentes não se misturarem
     conversa_id = dados.conversa_id or str(uuid.uuid4())

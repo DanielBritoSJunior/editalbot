@@ -1,11 +1,15 @@
 import type { NextConfig } from "next";
 
-// Endereço da API (FastAPI). O navegador nunca chama esse endereço direto:
-// ele chama /api/... na própria porta do front, e o Next.js repassa para cá.
+// Dois modos:
+// - Desenvolvimento (npm run dev): o Next roda o front e repassa /api/... para o FastAPI.
+// - Produção (npm run build:estatico): gera páginas estáticas na pasta out/,
+//   que o próprio FastAPI serve. Front e API ficam num container só, no mesmo endereço.
+const ESTATICO = process.env.EXPORT_ESTATICO === "1";
+
+// Endereço da API (FastAPI) usado pelo proxy no desenvolvimento.
 const API_INTERNA = process.env.API_URL ?? "http://127.0.0.1:8000";
 
-const nextConfig: NextConfig = {
-  /* config options here */
+const desenvolvimento: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
   experimental: {
@@ -15,6 +19,20 @@ const nextConfig: NextConfig = {
   },
   // Não comprimir as respostas: compressão segura o streaming (SSE) até juntar dados
   compress: false,
+  // Proxy: /api/editais -> http://127.0.0.1:8000/editais
+  // Assim front e API ficam na mesma origem (sem CORS e sem bloqueio entre portas)
+  async rewrites() {
+    return [{ source: "/api/:path*", destination: `${API_INTERNA}/:path*` }];
+  },
+};
+
+const producao: NextConfig = {
+  // Exportação estática não suporta rewrites, cacheComponents nem partialPrefetching
+  output: "export",
+  images: { unoptimized: true },
+};
+
+const nextConfig: NextConfig = {
   turbopack: {
     rules: {
       "*.css": {
@@ -23,11 +41,7 @@ const nextConfig: NextConfig = {
       },
     },
   },
-  // Proxy: /api/editais -> http://127.0.0.1:8000/editais
-  // Assim front e API ficam na mesma origem (sem CORS e sem bloqueio entre portas)
-  async rewrites() {
-    return [{ source: "/api/:path*", destination: `${API_INTERNA}/:path*` }];
-  },
+  ...(ESTATICO ? producao : desenvolvimento),
 };
 
 export default nextConfig;

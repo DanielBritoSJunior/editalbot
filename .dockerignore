@@ -1,0 +1,12 @@
+# Nada disso deve entrar na imagem
+**/node_modules
+**/.next
+frontend/out
+**/__pycache__
+**/.venv
+**/venv
+**/chroma_db
+**/.env
+**/.env.local
+backend/evals/resultados
+.git

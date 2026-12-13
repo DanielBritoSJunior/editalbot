@@ -4,7 +4,7 @@ Assistente de IA que responde perguntas sobre editais de concurso público, **ci
 
 Construído com **RAG** (Retrieval-Augmented Generation) e um **agente com ferramentas** (LangChain + LangGraph), usando Chroma e Gemini, exposto por uma **API em FastAPI com streaming** e uma **interface de chat em Next.js**.
 
-> 🚧 Em desenvolvimento. Fase atual: **4, front-end em Next.js**.
+> 🔗 **Demo online:** _(coloque aqui o link do site)_
 
 ## Como funciona
 
@@ -124,9 +124,77 @@ python scripts/testar_stream.py edital "Quando é a prova?"   # RAG
 python scripts/testar_agente.py edital                      # agente, com memória
 ```
 
+## Evals: medindo a qualidade do agente
+
+Em vez de testar "no olho", o projeto tem um conjunto de perguntas com **gabarito conferido no edital** (`backend/evals/casos.json`). O script roda o agente de verdade em cada pergunta e verifica:
+
+| Checagem | O que verifica |
+|---|---|
+| **resposta** | O texto contém a informação certa (ex.: "67,90") |
+| **citação** | A resposta cita a página certa do edital |
+| **ferramentas** | O agente usou as ferramentas esperadas, sem exagerar (ex.: 1 chamada para "quantas páginas") |
+| **recusa** | Em perguntas fora do edital, ele admite que não encontrou, em vez de inventar |
+
+```powershell
+cd backend
+python -m evals.rodar
+```
+
+O resultado aparece no terminal e é salvo em `backend/evals/resultados/` como Markdown. Toda mudança no prompt, nas ferramentas ou no modelo pode ser medida rodando os evals de novo.
+
+## Observabilidade com LangSmith
+
+Ative no `backend/.env` (conta gratuita em smith.langchain.com):
+
+```
+LANGSMITH_TRACING=true
+LANGSMITH_API_KEY=...
+LANGSMITH_PROJECT=editalbot
+```
+
+Cada pergunta vira um *trace* com todos os passos do agente: chamadas ao modelo, ferramentas, argumentos, tempo e tokens.
+
+## Deploy
+
+Em produção, **front e API cabem num container só**: o Next.js é exportado como páginas estáticas e o FastAPI serve tudo no mesmo endereço (`/` = interface, `/api` = API). O `Dockerfile` na raiz faz as duas etapas. A API usa cerca de 225 MB de RAM, então cabe em planos gratuitos de 512 MB.
+
+```
+editalbot.seudominio.com.br
+        │
+   Cloudflare Pages ─── front (páginas estáticas, abre na hora)
+        │
+        └── /api/... ── Pages Function (frontend/functions/api/[[path]].js)
+                              │
+                              ▼
+                   Render (container Docker com a API)
+```
+
+- **API no Render** (plano gratuito, Docker): dorme após 15 minutos sem uso e acorda em cerca de 1 minuto.
+- **Front no Cloudflare Pages**, com o domínio próprio. A Pages Function repassa `/api` para o Render (mesma origem, sem CORS) e envia o IP real do visitante, para os limites funcionarem por pessoa.
+
+```powershell
+# Testar a imagem localmente (opcional, precisa do Docker Desktop)
+docker build -t editalbot .
+docker run -p 7860:7860 --env-file backend/.env editalbot
+# abra http://localhost:7860
+```
+
+### Limites do demo público
+
+Como o demo usa a chave do Gemini do autor, há limites configuráveis por variável de ambiente:
+
+| Variável | Sugestão no deploy |
+|---|---|
+| `LIMITE_PERGUNTAS_POR_HORA` | 20 (por visitante/IP) |
+| `LIMITE_UPLOADS_POR_DIA` | 3 (por visitante/IP) |
+| `MAX_PAGINAS` | 150 |
+
+O disco do plano gratuito é temporário: editais enviados somem quando o servidor reinicia ou dorme. PDFs colocados em `backend/data/` são indexados automaticamente na inicialização, para o demo sempre abrir com um exemplo.
+
 ## Estrutura
 
 ```
+Dockerfile              # produção: front + API num container
 frontend/               # Next.js (detalhes em frontend/README.md)
 backend/
 ├── app/
@@ -161,6 +229,10 @@ backend/
 - **Streaming lido com `fetch` + `ReadableStream`:** o `EventSource` nativo do navegador só faz GET, e a rota do agente é POST.
 - **Citações viram links no front:** `[p. 7]` é convertido em um link para `/editais/{id}/pdf#page=7`, que o leitor de PDF do navegador abre direto na página.
 - **Passos do agente visíveis na interface:** o usuário vê o que o agente está fazendo ("🔍 Buscando no edital…"), o que gera confiança e reduz a sensação de espera.
+- **Evals com gabarito:** perguntas com resposta conhecida medem acerto, citação, uso de ferramentas e recusa (anti-alucinação). Mudanças passam a ser medidas, não "sentidas".
+- **Um container em produção:** o front vira páginas estáticas servidas pelo próprio FastAPI. Um endereço só, sem CORS e mais barato de hospedar.
+- **Front na edge (Cloudflare) + API no Render:** o site abre na hora mesmo quando a API do plano gratuito está "dormindo". Uma Pages Function repassa `/api` e preserva o IP do visitante.
+- **Limites por IP no demo público:** protegem a cota da chave do Gemini contra abuso. Um envio que falha (ex.: PDF grande demais) é indexado numa pasta temporária, então não apaga um edital que já existia.
 - **Rota do PDF só serve editais indexados:** o id precisa existir no Chroma, o que impede pedir arquivos arbitrários do servidor (path traversal).
 
 ## Roadmap
@@ -169,4 +241,4 @@ backend/
 - [x] Fase 2: API com FastAPI + streaming
 - [x] Fase 3: agente com LangGraph (tools: busca, dias até a prova, cronograma)
 - [x] Fase 4: front-end em Next.js
-- [ ] Fase 5: LangSmith, evals, Docker e deploy
+- [x] Fase 5: evals, LangSmith, limites de uso, Docker e deploy
