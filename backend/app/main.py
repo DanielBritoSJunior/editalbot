@@ -12,7 +12,7 @@ from pathlib import Path
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app import config
@@ -105,6 +105,23 @@ def health():
 def editais() -> list[str]:
     """Lista os editais já indexados."""
     return listar_colecoes()
+
+
+@app.get("/editais/{edital_id}/pdf")
+def baixar_pdf(edital_id: str):
+    """Devolve o PDF do edital (o front abre direto na página citada com #page=N)."""
+    # Só aceita ids que existem no Chroma: impede pedir arquivos arbitrários do servidor
+    if not colecao_existe(edital_id):
+        raise HTTPException(404, "Edital não encontrado")
+    caminho = Path(config.DATA_DIR) / f"{edital_id}.pdf"
+    if not caminho.exists():
+        raise HTTPException(404, "PDF do edital não está na pasta data/")
+    return FileResponse(
+        caminho,
+        media_type="application/pdf",
+        # inline = abre no navegador em vez de baixar
+        headers={"Content-Disposition": f'inline; filename="{edital_id}.pdf"'},
+    )
 
 
 @app.post("/upload", response_model=UploadOut)

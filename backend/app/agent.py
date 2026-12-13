@@ -7,18 +7,20 @@ Diferença para o RAG (rag.py):
 Uso (chat no terminal):
     python -m app.agent data/edital.pdf
 """
-import math
 import re
 import sys
 import uuid
 from collections.abc import Iterator
 from datetime import date, datetime
+from pathlib import Path
 
 from langchain.agents import create_agent
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import tool
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langgraph.checkpoint.memory import InMemorySaver
+from pydantic import BaseModel, Field
+from pypdf import PdfReader
 
 from app import config
 from app.rag import EditalRAG, formatar_contexto
@@ -34,16 +36,23 @@ editais de concurso público e a se preparar para a prova.
 Hoje é {hoje}.
 
 Ferramentas disponíveis:
-- buscar_no_edital: use SEMPRE que precisar de qualquer informação do edital \
-(datas, taxa, cargos, requisitos, disciplinas, conteúdo programático). \
+- buscar_no_edital: use SEMPRE que precisar de qualquer informação do CONTEÚDO do edital \
+(datas, taxa, cargos, requisitos, disciplinas, número de questões, conteúdo programático). \
 Pode chamar várias vezes, com buscas diferentes.
-- dias_ate_prova: calcula quantos dias faltam até uma data.
-- gerar_cronograma: monta um plano de estudos. Antes de usar, descubra no edital \
-a data da prova e as disciplinas.
+- info_do_edital: dados sobre o ARQUIVO do edital (número de páginas, nome do arquivo). \
+Use para essas perguntas em vez de buscar no texto.
+- dias_entre_datas: calcula quantos dias faltam até a prova.
+- gerar_cronograma: monta um plano de estudos com horas proporcionais ao peso de cada \
+disciplina. Antes de usar, busque no edital a data da prova, as disciplinas e o número \
+de questões de cada uma.
 
 Regras:
+- NUNCA faça contas de datas ou de horas de cabeça: use sempre as ferramentas.
+- Se o usuário pedir uma data de início hipotética ("e se eu começasse em 10/01?"), \
+passe-a no parâmetro data_inicio das ferramentas.
 - Nunca invente informações do edital. Se não encontrar, diga que não encontrou.
 - Cite a página de cada informação tirada do edital no formato [p. N].
+- Ao apresentar um cronograma, mostre a tabela gerada pela ferramenta.
 - Seja direto e organizado; use listas e tabelas quando ajudar.
 - Responda sempre em português."""
 
@@ -62,67 +71,126 @@ def _ler_data(texto: str) -> date:
     raise ValueError(f"Data inválida: '{texto}'. Use o formato AAAA-MM-DD.")
 
 
+def _periodo(data_prova: str, data_inicio: str | None) -> tuple[date, date, int]:
+    """Converte as datas e calcula os dias entre elas. Sem data_inicio, usa hoje."""
+    alvo = _ler_data(data_prova)
+    inicio = _ler_data(data_inicio) if data_inicio else date.today()
+    return inicio, alvo, (alvo - inicio).days
+
+
+def _arredondar_meia_hora(horas: float) -> float:
+    return round(horas * 2) / 2
+
+
+def _horas(h: float) -> str:
+    """3.5 -> '3,5h' (formato brasileiro)."""
+    return f"{h:g}h".replace(".", ",")
+
+
+def _plural(n: int, palavra: str) -> str:
+    return f"{n} {palavra}" + ("" if n == 1 else "s")
+
+
 @tool
-def dias_ate_prova(data_prova: str) -> str:
-    """Calcula quantos dias faltam a partir de hoje até a data da prova.
+def dias_entre_datas(data_prova: str, data_inicio: str | None = None) -> str:
+    """Calcula quantos dias faltam até a data da prova.
+
+    Por padrão conta a partir de hoje. Para simular outro ponto de partida
+    ("e se eu começasse a estudar em 10/01?"), informe data_inicio.
 
     Args:
         data_prova: data da prova no formato AAAA-MM-DD (ex: 2027-03-14).
+        data_inicio: data de início da contagem, AAAA-MM-DD. Vazio = hoje.
     """
     try:
-        alvo = _ler_data(data_prova)
+        inicio, alvo, dias = _periodo(data_prova, data_inicio)
     except ValueError as erro:
         return str(erro)
-    dias = (alvo - date.today()).days
+    referencia = "hoje" if not data_inicio else f"{inicio:%d/%m/%Y}"
     if dias < 0:
-        return f"A data {alvo:%d/%m/%Y} já passou (foi há {-dias} dias)."
+        return f"A data {alvo:%d/%m/%Y} é anterior a {referencia} (diferença de {-dias} dias)."
     if dias == 0:
-        return "A prova é hoje!"
-    return f"Faltam {dias} dias para {alvo:%d/%m/%Y} (cerca de {dias // 7} semanas)."
+        return f"A prova é no mesmo dia ({referencia})."
+    return (
+        f"De {referencia} até {alvo:%d/%m/%Y} são {dias} dias "
+        f"(cerca de {_plural(dias // 7, 'semana')} e {_plural(dias % 7, 'dia')})."
+    )
+
+
+class Disciplina(BaseModel):
+    nome: str = Field(description="Nome da disciplina, como está no edital.")
+    questoes: int = Field(
+        default=0, ge=0, description="Número de questões dessa disciplina na prova (0 se não souber)."
+    )
 
 
 @tool
-def gerar_cronograma(data_prova: str, disciplinas: list[str], horas_por_dia: float = 2.0) -> str:
-    """Gera um cronograma de estudos semanal, de hoje até a data da prova.
+def gerar_cronograma(
+    data_prova: str,
+    disciplinas: list[Disciplina],
+    horas_por_dia: float = 2.0,
+    data_inicio: str | None = None,
+) -> str:
+    """Gera um cronograma de estudos com horas proporcionais ao peso de cada disciplina.
 
-    Distribui as disciplinas em rodízio pelas semanas e reserva a última
-    semana para revisão geral.
+    Quanto mais questões a disciplina tem na prova, mais horas ela recebe.
+    A última semana é reservada para revisão geral e simulados.
 
     Args:
         data_prova: data da prova no formato AAAA-MM-DD.
-        disciplinas: lista com os nomes das disciplinas cobradas no edital.
+        disciplinas: disciplinas cobradas, cada uma com nome e número de questões (do edital).
         horas_por_dia: horas de estudo por dia (padrão: 2).
+        data_inicio: quando começar a estudar, AAAA-MM-DD. Vazio = hoje.
     """
     try:
-        alvo = _ler_data(data_prova)
+        inicio, alvo, dias = _periodo(data_prova, data_inicio)
     except ValueError as erro:
         return str(erro)
+    disciplinas = [d if isinstance(d, Disciplina) else Disciplina(**d) for d in disciplinas]
     if not disciplinas:
         return "Informe ao menos uma disciplina."
-
-    dias = (alvo - date.today()).days
     if dias <= 0:
-        return "A data da prova já passou ou é hoje: não dá para montar um cronograma."
+        return (
+            f"A prova ({alvo:%d/%m/%Y}) não é depois da data de início ({inicio:%d/%m/%Y}): "
+            "não dá para montar um cronograma. Se quiser simular, informe uma data_inicio anterior."
+        )
+    if horas_por_dia <= 0:
+        return "As horas por dia precisam ser maiores que zero."
 
-    semanas = max(1, math.ceil(dias / 7))
-    semanas_estudo = semanas - 1 if semanas > 1 else 1  # última semana = revisão
-    horas_semana = horas_por_dia * 7
+    # Reserva a última semana (ou 1/5 do período, se for curto) para revisão
+    dias_revisao = 7 if dias >= 21 else max(1, dias // 5)
+    dias_estudo = dias - dias_revisao
+    horas_estudo = horas_por_dia * dias_estudo
 
-    # Cada semana foca em até 3 disciplinas, em rodízio
-    por_semana = min(3, len(disciplinas))
-    linhas = ["| Semana | Foco | Horas |", "|---|---|---|"]
-    indice = 0
-    for s in range(1, semanas_estudo + 1):
-        foco = [disciplinas[(indice + k) % len(disciplinas)] for k in range(por_semana)]
-        indice += por_semana
-        linhas.append(f"| {s} | {', '.join(foco)} | {horas_semana:.0f}h |")
-    if semanas > 1:
-        linhas.append(f"| {semanas} | Revisão geral + simulados | {horas_semana:.0f}h |")
+    # Peso = número de questões. Sem essa informação, divide igualmente.
+    total_q = sum(d.questoes for d in disciplinas)
+    pesos = [d.questoes / total_q if total_q else 1 / len(disciplinas) for d in disciplinas]
+    # Toda disciplina recebe pelo menos 3% do tempo, para não ser abandonada
+    pesos = [max(p, 0.03) for p in pesos]
+    soma = sum(pesos)
+    pesos = [p / soma for p in pesos]
 
-    total = horas_por_dia * dias
+    semanas_estudo = dias_estudo / 7
+    ordem = sorted(zip(disciplinas, pesos), key=lambda x: x[1], reverse=True)
+    linhas = [
+        "| Disciplina | Questões | Peso | Horas no total | Horas por semana |",
+        "|---|---|---|---|---|",
+    ]
+    for d, peso in ordem:
+        total_h = horas_estudo * peso
+        por_semana = _arredondar_meia_hora(total_h / semanas_estudo) if semanas_estudo >= 1 else total_h
+        q = str(d.questoes) if total_q else "?"
+        linhas.append(f"| {d.nome} | {q} | {peso:.0%} | {total_h:.0f}h | {_horas(por_semana)} |")
+
+    fim_estudo = date.fromordinal(inicio.toordinal() + dias_estudo)
     return (
-        f"Cronograma: {dias} dias até {alvo:%d/%m/%Y}, {horas_por_dia:g}h por dia "
-        f"(~{total:.0f}h no total).\n\n" + "\n".join(linhas)
+        f"Cronograma de {inicio:%d/%m/%Y} até a prova em {alvo:%d/%m/%Y} ({dias} dias), "
+        f"{_horas(horas_por_dia)} por dia.\n\n"
+        f"Fase de estudo: {dias_estudo} dias (~{horas_estudo:.0f}h), "
+        f"horas divididas pelo peso de cada disciplina:\n\n"
+        + "\n".join(linhas)
+        + f"\n\nRevisão final: {dias_revisao} dias a partir de {fim_estudo:%d/%m/%Y} "
+        f"(~{horas_por_dia * dias_revisao:.0f}h de revisão geral e simulados)."
     )
 
 
@@ -133,9 +201,9 @@ def criar_busca(rag: EditalRAG):
     def buscar_no_edital(consulta: str) -> str:
         """Busca trechos relevantes no edital do concurso.
 
-        Use para qualquer informação do edital: datas (inscrição, prova),
-        taxa, cargos, vagas, requisitos, disciplinas e conteúdo programático.
-        Os trechos vêm com a página no formato [p. N].
+        Use para qualquer informação do conteúdo do edital: datas (inscrição, prova),
+        taxa, cargos, vagas, requisitos, disciplinas, número de questões e
+        conteúdo programático. Os trechos vêm com a página no formato [p. N].
 
         Args:
             consulta: o que procurar, em linguagem natural (ex: "data da prova objetiva").
@@ -146,6 +214,29 @@ def criar_busca(rag: EditalRAG):
     return buscar_no_edital
 
 
+def criar_info(edital_id: str, rag: EditalRAG):
+    """Cria a tool com dados do ARQUIVO do edital (metadados), presa a um edital."""
+
+    @tool
+    def info_do_edital() -> str:
+        """Informa dados sobre o arquivo do edital: número total de páginas e nome do arquivo.
+
+        Use para perguntas como "quantas páginas tem o edital?". Essa informação
+        não aparece no texto do edital, então a busca não a encontra.
+        """
+        caminho = Path(config.DATA_DIR) / f"{edital_id}.pdf"
+        if caminho.exists():
+            paginas = len(PdfReader(caminho).pages)
+            return f"Arquivo: {caminho.name}. Total de páginas: {paginas}."
+        # Sem o PDF na pasta data/, usa o que foi salvo no Chroma na ingestão
+        meta = rag.db.get(limit=1, include=["metadatas"])["metadatas"]
+        if meta and meta[0].get("total_pages"):
+            return f"Edital '{edital_id}'. Total de páginas: {meta[0]['total_pages']}."
+        return "Não consegui descobrir o número de páginas desse edital."
+
+    return info_do_edital
+
+
 # ---------- O agente ----------
 
 def criar_agente(edital_id: str, modelo=None):
@@ -153,7 +244,7 @@ def criar_agente(edital_id: str, modelo=None):
     llm = modelo or ChatGoogleGenerativeAI(model=config.CHAT_MODEL)
     return create_agent(
         model=llm,
-        tools=[criar_busca(rag), dias_ate_prova, gerar_cronograma],
+        tools=[criar_busca(rag), criar_info(edital_id, rag), dias_entre_datas, gerar_cronograma],
         system_prompt=SYSTEM_PROMPT.format(hoje=date.today().strftime("%d/%m/%Y")),
         checkpointer=MEMORIA,
     )
@@ -218,7 +309,12 @@ def rodar_agente(agente, pergunta: str, conversa_id: str) -> Iterator[dict]:
 
 # ---------- Chat no terminal ----------
 
-ICONES = {"buscar_no_edital": "🔍", "dias_ate_prova": "📅", "gerar_cronograma": "🗓️"}
+ICONES = {
+    "buscar_no_edital": "🔍",
+    "info_do_edital": "📄",
+    "dias_entre_datas": "📅",
+    "gerar_cronograma": "🗓️",
+}
 
 
 def chat_terminal(caminho_pdf: str) -> None:

@@ -11,7 +11,12 @@ import sys
 import httpx
 
 URL = "http://localhost:8000/agente"
-ICONES = {"buscar_no_edital": "🔍", "dias_ate_prova": "📅", "gerar_cronograma": "🗓️"}
+ICONES = {
+    "buscar_no_edital": "🔍",
+    "info_do_edital": "📄",
+    "dias_entre_datas": "📅",
+    "gerar_cronograma": "🗓️",
+}
 
 if len(sys.argv) != 2:
     sys.exit("Uso: python scripts/testar_agente.py <edital_id>")

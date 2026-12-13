@@ -48,7 +48,8 @@ def paginas_fonte(docs: list[Document]) -> list[int]:
 class EditalRAG:
     def __init__(self, colecao: str):
         config.checar_chave()
-        self.retriever = get_vectorstore(colecao).as_retriever(
+        self.db = get_vectorstore(colecao)
+        self.retriever = self.db.as_retriever(
             search_kwargs={"k": config.TOP_K}
         )
         llm = ChatGoogleGenerativeAI(model=config.CHAT_MODEL)
