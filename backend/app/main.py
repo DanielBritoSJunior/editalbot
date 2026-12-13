@@ -6,6 +6,7 @@ Rodar:
 Documentação interativa (Swagger): http://localhost:8000/docs
 """
 import json
+import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
@@ -15,6 +16,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app import config
+from app.agent import criar_agente, rodar_agente
 from app.ingest import ErroIngestao, ingerir
 from app.rag import EditalRAG
 from app.vectorstore import colecao_existe, listar_colecoes, nome_colecao
@@ -48,6 +50,24 @@ def get_rag(edital_id: str) -> EditalRAG:
     return _rags[edital_id]
 
 
+_agentes: dict = {}
+
+
+def get_agente(edital_id: str):
+    if edital_id not in _agentes:
+        if not colecao_existe(edital_id):
+            raise HTTPException(404, f"Edital '{edital_id}' não encontrado. Faça o upload primeiro.")
+        try:
+            _agentes[edital_id] = criar_agente(edital_id)
+        except RuntimeError as erro:
+            raise HTTPException(500, str(erro)) from erro
+    return _agentes[edital_id]
+
+
+def sse(payload: dict) -> str:
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
 # ---------- Schemas (formato dos dados de entrada e saída) ----------
 
 class PerguntaIn(BaseModel):
@@ -58,6 +78,13 @@ class PerguntaIn(BaseModel):
 class RespostaOut(BaseModel):
     resposta: str
     fontes: list[int]
+
+
+class AgenteIn(PerguntaIn):
+    conversa_id: str | None = Field(
+        default=None,
+        description="Envie o mesmo id para o agente lembrar da conversa. Vazio = nova conversa.",
+    )
 
 
 class UploadOut(BaseModel):
@@ -106,7 +133,9 @@ async def upload(arquivo: UploadFile = File(...)):
     except RuntimeError as erro:
         raise HTTPException(500, str(erro)) from erro
 
-    _rags.pop(edital_id, None)  # se reindexou, descarta o RAG antigo do cache
+    # se reindexou, descarta o RAG e o agente antigos do cache
+    _rags.pop(edital_id, None)
+    _agentes.pop(edital_id, None)
     return info
 
 
@@ -129,15 +158,44 @@ def chat_stream(dados: PerguntaIn):
     rag = get_rag(dados.edital_id)
 
     def eventos():
-        def sse(payload: dict) -> str:
-            return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
-
         try:
             fontes, tokens = rag.responder_stream(dados.pergunta)
             yield sse({"tipo": "fontes", "fontes": fontes})
             for pedaco in tokens:
                 yield sse({"tipo": "token", "texto": pedaco})
             yield sse({"tipo": "fim"})
+        except Exception as erro:  # ex.: limite da API do Gemini
+            yield sse({"tipo": "erro", "mensagem": str(erro)})
+
+    return StreamingResponse(eventos(), media_type="text/event-stream")
+
+
+@app.post("/agente")
+def agente(dados: AgenteIn):
+    """Conversa com o AGENTE (Fase 3), em streaming (Server-Sent Events).
+
+    O agente decide sozinho quais ferramentas usar (buscar no edital,
+    calcular dias até a prova, gerar cronograma) e lembra da conversa
+    quando você reenvia o mesmo `conversa_id`.
+
+    Eventos enviados:
+      {"tipo": "ferramenta", "nome": "buscar_no_edital", "args": {...}}
+      {"tipo": "fontes", "fontes": [7, 13]}
+      {"tipo": "token", "texto": "..."}                 (vários)
+      {"tipo": "fim", "conversa_id": "..."}             guarde para a próxima pergunta
+    Em caso de erro: {"tipo": "erro", "mensagem": "..."}
+    """
+    agente_edital = get_agente(dados.edital_id)
+    # O id da memória inclui o edital, para conversas de editais diferentes não se misturarem
+    conversa_id = dados.conversa_id or str(uuid.uuid4())
+    thread = f"{dados.edital_id}:{conversa_id}"
+
+    def eventos():
+        try:
+            for ev in rodar_agente(agente_edital, dados.pergunta, thread):
+                if ev["tipo"] == "fim":
+                    ev = {"tipo": "fim", "conversa_id": conversa_id}
+                yield sse(ev)
         except Exception as erro:  # ex.: limite da API do Gemini
             yield sse({"tipo": "erro", "mensagem": str(erro)})
 
