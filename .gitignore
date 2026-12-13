@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Segredos
+.env
+
+# Banco de vetores gerado localmente
+chroma_db/
+
+# PDFs de teste (editais podem ser grandes)
+backend/data/*.pdf
+
+# Node (fase 4)
+node_modules/
+.next/
